@@ -87,15 +87,32 @@ export function buildShipmentReportSheet(rows: ShipmentReportRow[]): SheetData {
   return [header, ...body, ...(rows.length ? [totalRow] : [])];
 }
 
+const XLSX_TIMEOUT_MS = 60_000;
+
+/**
+ * The zipper hands sheets over ~160 KB to a blob: Web Worker (needs `worker-src blob:` in the CSP) and never
+ * reports a worker that fails to start, so cap the wait instead of leaving the button on "Exporting…" forever.
+ */
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error("Excel export timed out. Try a shorter period, or use Export CSV.")),
+      ms,
+    );
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
 export async function downloadShipmentReportXlsx(rows: ShipmentReportRow[], meta: ShipmentReportMeta) {
   const { default: writeXlsxFile } = await import("write-excel-file/browser");
   const data = buildShipmentReportSheet(rows);
-  const blob = await writeXlsxFile(data, {
+  const blob = await withTimeout(writeXlsxFile(data, {
     sheet: "Shipments",
     columns: SHIPMENT_REPORT_COLUMNS.map((column) => ({ width: column.width })),
     // Keep the header row and the date / shipment columns visible while scrolling.
     stickyRowsCount: 1,
     stickyColumnsCount: 3,
-  }, { fontFamily: "Calibri", fontSize: 11 }).toBlob();
+  }, { fontFamily: "Calibri", fontSize: 11 }).toBlob(), XLSX_TIMEOUT_MS);
   downloadBlob(blob, reportFileName(meta.range, "xlsx"));
 }
